@@ -1282,119 +1282,97 @@ body.fl-ui > nav{display:none}
             }
         }
 
-        let attachedHtmlFileHandle = null;
+        // --- "Lưu preset" = ĐẨY LÊN MÁY CHỦ (lượng mưa, triều, các tuyến đường ngập đã thêm/sửa/xóa) ---
+        // Thiết bị khác tải lại trang (F5) sẽ thấy đúng dữ liệu đã lưu.
+        const presetsApiUrl = () => (typeof SHARED_API_URL === 'string' && SHARED_API_URL) ? SHARED_API_URL.replace(/shared\/?$/, 'presets') : '';
 
-        function buildEmbeddedPresetPayload() {
-            let weeklyRoadsSnapshot = [];
+        function getWeeklyRoadsSnapshot() {
             try {
-                if (typeof window.__floodleGetWeeklyRoads === 'function') {
-                    weeklyRoadsSnapshot = window.__floodleGetWeeklyRoads();
-                } else {
-                    weeklyRoadsSnapshot = JSON.parse(localStorage.getItem('hcm_weekly_roads_v1') || '[]') || [];
-                }
-            } catch (e) {}
-
-            return {
-                version: 1,
-                savedAt: Date.now(),
-                activeDayKey: activeDayKey,
-                weeklyPresets: JSON.parse(JSON.stringify(weeklyPresets)),
-                weeklyRoads: JSON.parse(JSON.stringify(weeklyRoadsSnapshot))
-            };
+                return (typeof window.__floodleGetWeeklyRoads === 'function')
+                    ? JSON.parse(JSON.stringify(window.__floodleGetWeeklyRoads())) : [];
+            } catch (e) { return []; }
         }
 
-        function buildSelfContainedHtmlWithPreset(payload) {
-            const docClone = document.documentElement.cloneNode(true);
-            // Xóa các phần tử DOM động do Leaflet / JS sinh ra khi chạy để file xuất ra sạch như bản gốc
-            const mapNode = docClone.querySelector('#flMap');
-            if (mapNode) {
-                mapNode.innerHTML = '';
-                mapNode.className = 'w-full h-full z-0';
-                mapNode.removeAttribute('tabindex');
-                mapNode.removeAttribute('style');
+        // trả về true = đã lên máy chủ, false = lỗi, null = chưa cấu hình máy chủ
+        async function uploadPresetToServer(dayMeta) {
+            const url = presetsApiUrl();
+            if (!url) {
+                showNotification('Chưa cấu hình máy chủ chia sẻ: preset chỉ được lưu trên thiết bị này.');
+                return null;
             }
-            const weekBarNode = docClone.querySelector('#weekDaysBar');
-            if (weekBarNode) weekBarNode.innerHTML = '<!-- Render tự động bằng JS -->';
-            const floodListNode = docClone.querySelector('#floodRoadsList');
-            if (floodListNode) floodListNode.innerHTML = '';
-            const placesListNode = docClone.querySelector('#placesList');
-            if (placesListNode) placesListNode.innerHTML = '';
-            const reportsListNode = docClone.querySelector('#reportsList');
-            if (reportsListNode) reportsListNode.innerHTML = '';
-
-            let serializedHtml = '<!DOCTYPE html>\n' + docClone.outerHTML;
-            const safeJson = JSON.stringify(payload, null, 4).replace(/<\/script>/gi, '<\\/script>');
-            const replacementBlock = `/* === EMBEDDED_PRESET_START === */\n        const EMBEDDED_FILE_PRESET = ${safeJson};\n        /* === EMBEDDED_PRESET_END === */`;
-            const markerRegex = /\/\* === EMBEDDED_PRESET_START === \*\/[\s\S]*?\/\* === EMBEDDED_PRESET_END === \*\//;
-
-            if (markerRegex.test(serializedHtml)) {
-                serializedHtml = serializedHtml.replace(markerRegex, () => replacementBlock);
+            const btn = document.getElementById('savePresetBtn');
+            if (btn) { btn.disabled = true; btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> <span>Đang lưu…</span>'; }
+            try {
+                const res = await fetch(url, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        action: 'saveDay',
+                        weekKey: wkIso(WEEK_START_UTC),
+                        dayKey: activeDayKey,
+                        day: { rainfallMm: simRainfallMm, tideMeters: simTideMeters, roads: JSON.parse(JSON.stringify(floodRoads)) },
+                        weeklyRoads: getWeeklyRoadsSnapshot()
+                    })
+                });
+                if (!res.ok) throw new Error('HTTP ' + res.status);
+                showNotification(`Đã lưu ${dayMeta.fullLabel} lên máy chủ (mưa ${simRainfallMm}mm, triều ${simTideMeters.toFixed(2)}m, ${floodRoads.length} tuyến ngập). Thiết bị khác tải lại trang (F5) sẽ thấy.`);
+                return true;
+            } catch (err) {
+                console.warn('Không lưu được preset lên máy chủ:', err);
+                showNotification('Không lưu được lên máy chủ. Kiểm tra mạng rồi bấm "Lưu preset" lại.');
+                return false;
+            } finally {
+                if (btn) btn.disabled = false;
             }
-            return serializedHtml;
         }
 
-        async function writePresetIntoHtmlFile(dayMeta) {
-            const payload = buildEmbeddedPresetPayload();
+        // Khi mở trang: nạp preset đã lưu trên máy chủ (nếu có) cho tuần hiện tại
+        async function pullPresetsFromServer() {
+            const base = presetsApiUrl();
+            if (!base) return;
             try {
-                localStorage.setItem(WEEKLY_PRESETS_KEY + '_ts', String(payload.savedAt));
-            } catch (e) {}
-
-            const updatedHtml = buildSelfContainedHtmlWithPreset(payload);
-            const defaultFileName = decodeURIComponent((window.location.pathname.split('/').pop() || 'Floodle-v14-7-preset.html')) || 'Floodle-v14-7-preset.html';
-
-            // 1. Nếu đang mở từ ổ cứng (file://) và trình duyệt hỗ trợ File System Access API -> ghi đè trực tiếp lên chính file HTML
-            if (window.location.protocol === 'file:' && typeof window.showSaveFilePicker === 'function') {
-                try {
-                    if (!attachedHtmlFileHandle) {
-                        attachedHtmlFileHandle = await window.showSaveFilePicker({
-                            suggestedName: defaultFileName,
-                            types: [{
-                                description: 'Trang web HTML Floodle',
-                                accept: { 'text/html': ['.html', '.htm'] }
-                            }]
-                        });
+                const res = await fetch(base + '?week=' + encodeURIComponent(wkIso(WEEK_START_UTC)));
+                if (!res.ok) throw new Error('HTTP ' + res.status);
+                const doc = await res.json();
+                if (!doc || !doc.updatedAt || !doc.days) return; // chưa ai lưu lên máy chủ
+                let any = false;
+                WEEK_DAYS.forEach(day => {
+                    const d = doc.days[day.key];
+                    if (d && Array.isArray(d.roads)) {
+                        weeklyPresets[day.key] = {
+                            rainfallMm: Number(d.rainfallMm ?? day.defaultRain),
+                            tideMeters: Number(d.tideMeters ?? day.defaultTide),
+                            roads: JSON.parse(JSON.stringify(d.roads)),
+                            isSaved: true
+                        };
+                        any = true;
                     }
-                    const writable = await attachedHtmlFileHandle.createWritable();
-                    await writable.write(updatedHtml);
-                    await writable.close();
-                    showNotification(`Đã lưu preset vào trực tiếp file "${attachedHtmlFileHandle.name}" (${dayMeta.fullLabel}: mưa ${simRainfallMm}mm, triều ${simTideMeters.toFixed(2)}m).`);
-                    return;
-                } catch (err) {
-                    if (err && err.name === 'AbortError') {
-                        showNotification(`Đã lưu tạm trên trình duyệt (đã hủy ghi ra file HTML).`);
-                        return;
-                    }
-                    attachedHtmlFileHandle = null;
-                    console.warn('Không ghi trực tiếp qua File System API, chuyển sang tải file HTML:', err);
+                });
+                if (Array.isArray(doc.weeklyRoads) && typeof window.__floodleSetWeeklyRoads === 'function') {
+                    window.__floodleSetWeeklyRoads(doc.weeklyRoads);
                 }
+                if (any) persistWeeklyPresets();
+                if (!hasUnsavedChanges) selectWeekDay(activeDayKey, true); else renderWeekDayBar();
+            } catch (e) {
+                console.warn('Không tải được preset chung từ máy chủ:', e);
             }
-
-            // 2. Fallback: Tự động tải về file .html mới đã nhúng sẵn preset bên trong để gửi/mở ở máy khác
-            const blob = new Blob([updatedHtml], { type: 'text/html;charset=utf-8' });
-            const url = URL.createObjectURL(blob);
-            const a = document.createElement('a');
-            a.href = url;
-            a.download = defaultFileName;
-            document.body.appendChild(a);
-            a.click();
-            document.body.removeChild(a);
-            setTimeout(() => URL.revokeObjectURL(url), 5000);
-            showNotification(`Đã lưu & xuất file "${defaultFileName}" kèm preset (${dayMeta.fullLabel}: mưa ${simRainfallMm}mm, triều ${simTideMeters.toFixed(2)}m).`);
         }
 
         async function saveCurrentDayPreset() {
-            weeklyPresets[activeDayKey] = {
+            const savedDay = activeDayKey;
+            weeklyPresets[savedDay] = {
                 rainfallMm: simRainfallMm,
                 tideMeters: simTideMeters,
                 roads: JSON.parse(JSON.stringify(floodRoads)),
                 isSaved: true
             };
+            persistWeeklyPresets(); // bản nháp trên thiết bị, để không mất khi đổi ngày
+            const dayMeta = WEEK_DAYS.find(d => d.key === savedDay);
+            const ok = await uploadPresetToServer(dayMeta);
+            if (ok === false) weeklyPresets[savedDay].isSaved = false; // chưa lên máy chủ thì chưa tính là "Đã lưu"
             persistWeeklyPresets();
-            hasUnsavedChanges = false;
+            if (activeDayKey === savedDay) hasUnsavedChanges = (ok === false);
             renderWeekDayBar();
-
-            const dayMeta = WEEK_DAYS.find(d => d.key === activeDayKey);
-            await writePresetIntoHtmlFile(dayMeta);
         }
 
         function resetCurrentDayPreset() {
@@ -1410,7 +1388,7 @@ body.fl-ui > nav{display:none}
             persistWeeklyPresets();
             try { localStorage.setItem(WEEKLY_PRESETS_KEY + '_ts', String(Date.now())); } catch (e) {}
             selectWeekDay(activeDayKey, true);
-            showNotification(`Đã đặt lại mặc định cho ${dayMeta.fullLabel}. Bấm "Lưu preset" nếu muốn cập nhật vào file.`);
+            showNotification(`Đã đặt lại mặc định cho ${dayMeta.fullLabel}. Bấm "Lưu preset" để cập nhật cho các thiết bị khác.`);
         }
 
         let userCoords = null;
@@ -1606,7 +1584,7 @@ body.fl-ui > nav{display:none}
 
             updateCounts();
             renderMarkersAndList();
-            selectWeekDay('mon', true);
+            selectWeekDay(activeDayKey, true); // activeDayKey mặc định = ngày hôm nay (xem WEEK_DAYS.isPresentationDay)
         }
 
         // --- LOGIC TÍNH TOÁN & HIỂN THỊ MỨC ĐỘ NGẬP THEO MÀU SẮC ---
@@ -4464,6 +4442,7 @@ body.fl-ui > nav{display:none}
             updateCommunityFloodedRoads();
             fetchWeatherData();
             loadRealWeekData();
+            pullPresetsFromServer();
             pullShared().then(() => { updateCounts(); renderMarkersAndList(); updateCommunityFloodedRoads(); });
             setInterval(() => { updateCounts(); renderMarkersAndList(); updateNearbyAlert(); updateCommunityFloodedRoads(); }, 5 * 60 * 1000);
         };
@@ -4496,6 +4475,10 @@ body.fl-ui > nav{display:none}
 
     /* ---------- 1. TUYẾN VẼ ÁP DỤNG CẢ TUẦN ---------- */
     window.__floodleGetWeeklyRoads = () => weeklyRoads;
+    window.__floodleSetWeeklyRoads = (list) => {
+        weeklyRoads = (Array.isArray(list) ? list : []).filter(r => r && r.id && Array.isArray(r.coords));
+        persistWeeklyRoads();
+    };
     function loadWeeklyRoads() {
         try {
             const emb = (typeof EMBEDDED_FILE_PRESET === 'object' && EMBEDDED_FILE_PRESET) ? EMBEDDED_FILE_PRESET : {};
