@@ -1429,8 +1429,8 @@ body.fl-ui > nav{display:none}
         const SIM_AVOID_CM = 1;                          // từ mức này trở lên được tính là điểm ngập
         const CLOSED_CM = 50;                             // trên mức này = "Nghiêm trọng, cấm xe qua lại": bắt buộc né khi tìm tuyến
         //                          // đường mô phỏng ngập từ 30 cm trở lên bị tính là cần tránh
-        // Máy chủ chia sẻ (tùy chọn). Để trống = chỉ lưu trên thiết bị.
-        const SHARED_API_URL = '';
+        // Máy chủ chia sẻ (tùy chọn). đã fix đồng bộ các thiet bi.
+        const SHARED_API_URL = '/api/shared';
         const TIDE_URL = 'https://marine-api.open-meteo.com/v1/marine?latitude=10.25&longitude=107.05&hourly=sea_level_height_msl&forecast_days=2&timezone=Asia%2FHo_Chi_Minh';
         let routeLayer = null;
         let destMarker = null;
